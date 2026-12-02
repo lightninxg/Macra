@@ -1,0 +1,15 @@
+# Build output
+.build/
+Macra.app/
+Macra.zip
+*.o
+
+# Test footage (large, and not ours to redistribute)
+media/
+
+# Compiled experiments
+bench/fibench
+bench/tilebench
+bench/probe
+
+.DS_Store
