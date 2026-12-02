@@ -116,12 +116,12 @@ struct Tile: View {
         Button(action: action) {
             VStack(spacing: 9) {
                 Image(systemName: symbol).font(.system(size: 36, weight: .semibold)).foregroundStyle(Theme.neon)
-                Text(title).font(.system(size: 17, weight: .heavy, design: .rounded)).foregroundStyle(.white)
+                Text(title).font(.system(size: 16, weight: .heavy, design: .rounded)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
                 Text(subtitle).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75))
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 10)
-            .frame(width: 196, height: 156)
+            .frame(maxWidth: .infinity).frame(height: 150)
             .modifier(NeonCard(hover: hover))
         }
         .buttonStyle(.plain)
@@ -266,13 +266,15 @@ struct SourceChooser: View {
                     .shadow(color: Theme.pink, radius: 16).shadow(color: Theme.pink.opacity(0.6), radius: 36)
                 Text("Smoother Xbox streaming on your Mac")
                     .font(.system(size: 17, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.92))
-                HStack(spacing: 16) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 172, maximum: 196), spacing: 14)], spacing: 14) {
                     ForEach(Destination.all) { d in
                         Tile(symbol: d.symbol, title: d.title, subtitle: d.subtitle) { model.open(d) }
                     }
                     Tile(symbol: "cable.connector", title: "Capture card", subtitle: "Console plugged in by HDMI. The lowest-lag way to play") { model.chooseCaptureCard() }
+                    Tile(symbol: "globe", title: "Browser", subtitle: "Any website with video, such as YouTube") { model.openBrowser() }
                     Tile(symbol: "play.rectangle.fill", title: "Video file", subtitle: "Try Macra on a video without a console") { model.chooseVideoFile() }
                 }
+                .frame(maxWidth: 1040)
                 .padding(.top, 30)
                 if !model.homeMessage.isEmpty {
                     Text(model.homeMessage)
@@ -322,6 +324,33 @@ struct PlayerArea: View {
 
 // MARK: Panels
 
+/// Address bar for the web browser: back, forward, where you are, and a button to enlarge the video.
+struct BrowserBar: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        HStack(spacing: 8) {
+            PillButton(symbol: "chevron.left", label: nil, help: "Back") { model.goBack() }
+            PillButton(symbol: "chevron.right", label: nil, help: "Forward") { model.goForward() }
+            TextField("Type a website or search", text: $model.address)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Capsule().fill(Color.black.opacity(0.45)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+                .onSubmit { model.goToAddress() }
+            PillButton(symbol: model.fillVideo ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                       label: model.fillVideo ? "Show page" : "Fill player",
+                       help: "Enlarge the video over the whole player, hiding the rest of the page (needs extra frames on and a video playing)") { model.toggleFillVideo() }
+                .disabled(!model.running).opacity(model.running ? 1 : 0.45)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background(Theme.night, ignoresSafeAreaEdges: [])
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1) }
+    }
+}
+
 struct TitleStrip: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
@@ -341,26 +370,77 @@ struct TitleStrip: View {
     }
 }
 
+/// A row of small choices in the app's style (used for game speed and colour temperature).
+struct ChoiceRow<Value: Hashable>: View {
+    @Binding var selection: Value
+    let choices: [(Value, String)]
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(choices, id: \.0) { value, title in
+                Button { selection = value } label: {
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(selection == value ? Theme.night : .white.opacity(0.85))
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        .background(Capsule().fill(selection == value ? AnyShapeStyle(Theme.neon) : AnyShapeStyle(Color.clear)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.black.opacity(0.45)))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+    }
+}
+
+struct RowTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.system(size: 12.5, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.9))
+    }
+}
+
 struct SidePanel: View {
     @EnvironmentObject var model: AppModel
+    private var speedNote: String {
+        switch model.gameSpeed {
+        case .auto:
+            if !model.running { return "Macra works out whether the game runs at 30 or 60 by itself." }
+            return model.detectedSpeed == 0 ? "Working it out…" : "Looks like a \(model.detectedSpeed) fps game."
+        case .thirty: return "Treats the game as 30 fps and always fills in between."
+        case .sixty: return "Treats the game as 60 fps. Nothing is added on a 60 Hz screen."
+        }
+    }
     var body: some View {
-        VStack(spacing: 0) {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 12) {
                 PanelSection(title: "Extra frames") {
                     SwitchRow(title: "Extra frames", isOn: $model.generationOn)
                     SmoothingPicker(selection: $model.smoothing)
                     Caption(model.smoothing.detail)
                     Divider().overlay(Color.white.opacity(0.15))
-                    SwitchRow(title: "Game is 30 fps", isOn: $model.gameIs30)
-                    Caption("Counts at most 30 real frames a second and always fills in between. Right for GTA 6. Turn off for games that run at 60.")
+                    RowTitle("Game speed")
+                    ChoiceRow(selection: $model.gameSpeed, choices: [(.auto, "Auto"), (.thirty, "30"), (.sixty, "60")])
+                    Caption(speedNote)
+                    Divider().overlay(Color.white.opacity(0.15))
+                    SwitchRow(title: "AutoPilot", isOn: $model.autopilot)
+                    Caption(model.autopilot && model.running && !model.autopilotNote.isEmpty
+                            ? "Now: \(model.autopilotNote)."
+                            : "Lowers the quality of extra frames when the Mac is hot or can't keep up, and raises it again when it can.")
                     SwitchRow(title: "Performance boost", isOn: $model.boost)
                     Caption("Keeps extra frames on time. Uses more battery, so plug in.")
+                    SwitchRow(title: "Performance overlay", isOn: $model.showPerformance)
+                    Caption("Shows frame rates, frame times, processor, graphics, memory and delay on the picture.")
                 }
                 PanelSection(title: "Controller") {
                     let cloud = model.screen == .play && !model.cardMode && !model.onConsolePage
                     TwoWayPicker(selection: $model.controllerRoute, choices: ControllerRoute.allCases) { $0.title }
                         .disabled(cloud || model.cardMode).opacity(cloud || model.cardMode ? 0.45 : 1)
-                    if model.cardMode {
+                    if model.browserMode || (model.screen == .play && !model.cardMode && !model.onXboxPage) {
+                        Caption("Not used for websites or video files.")
+                    } else if model.cardMode {
                         Caption("With a capture card the controller is always connected to the console.")
                     } else if cloud {
                         Caption("Cloud Gaming has no console of yours, so the controller goes through Macra: connect it to this Mac.")
@@ -372,12 +452,39 @@ struct SidePanel: View {
                                 .font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(Theme.cyan)
                         }
                     }
+                    if !model.controllerStatus.isEmpty {
+                        Caption("On this Mac: " + model.controllerStatus)
+                    } else if model.controllerRoute == .console && (model.screen == .home || model.onConsolePage) {
+                        Caption("Battery level can't be read while the controller is paired to the console.")
+                    }
+                }
+                if !model.network.isEmpty {
+                    PanelSection(title: "Connection") { Caption(model.network) }
+                }
+                PanelSection(title: "Stream quality") {
+                    SwitchRow(title: "Higher stream quality", isOn: $model.higherStreamQuality)
+                    Caption("Experimental. Asks Xbox to send more data per second, which is what most reduces blockiness. Needs a fast, steady connection.")
+                    if model.screen == .play && !model.cardMode && !model.browserMode && model.loadedStreamQuality != model.higherStreamQuality {
+                        Button("Reload page to apply") { model.applyControllerChoice() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(Theme.cyan)
+                    }
+                    SwitchRow(title: "Use the cleaner copy", isOn: $model.cleanerCopy)
+                    Caption("A stream sends each game frame twice, and the second copy is the cleaner one. Macra uses it wherever it can.")
                 }
                 PanelSection(title: "Picture") {
                     SliderRow(title: "Sharpness", value: $model.sharpness, range: 0...1.5)
+                    Caption("Gentle by design: strong sharpening makes a stream's compression marks stand out.")
                     SliderRow(title: "Brightness", value: $model.brightness, range: -0.15...0.15)
                     SliderRow(title: "Contrast", value: $model.contrast, range: 0.7...1.3)
                     SliderRow(title: "Colour", value: $model.colour, range: 0...2)
+                    SliderRow(title: "Vibrance", value: $model.vibrance, range: -0.5...1)
+                    SliderRow(title: "Gamma", value: $model.gamma, range: 0.7...1.4)
+                    RowTitle("HUD protection")
+                    ChoiceRow(selection: $model.hudProtection, choices: [(.off, "Off"), (.conservative, "Low"), (.balanced, "Medium"), (.aggressive, "High")])
+                    Caption("Keeps still things such as the minimap, health bar and text exactly as the game drew them. Higher also protects areas that only look still.")
+                    RowTitle("Colour temperature")
+                    ChoiceRow(selection: $model.temperature, choices: [(-1.0, "Cool"), (0.0, "Neutral"), (1.0, "Warm")])
                     HStack {
                         Caption("Works while extra frames are on, or with a capture card.")
                         Spacer(minLength: 6)
@@ -390,7 +497,6 @@ struct SidePanel: View {
                 }
             }
             .padding(12)
-            Spacer(minLength: 0)
         }
         .frame(width: 292)
         .background(Theme.panel, ignoresSafeAreaEdges: [])
@@ -514,6 +620,31 @@ struct BottomPanel: View {
     }
 }
 
+/// The small control bar shown in full screen when the mouse moves: record, the live numbers, and the way out.
+struct TheaterBar: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        HStack(spacing: 12) {
+            RecordButton()
+            if model.running {
+                Text(String(format: "%.0f → %.0f fps · %.0f ms", model.fpsIn, model.fpsOut, model.delay))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
+            } else {
+                StatusLine()
+            }
+            PillButton(symbol: "arrow.down.right.and.arrow.up.left", label: "Exit full screen",
+                       help: "Back to the window with settings (Escape)") { model.toggleTheater() }
+        }
+        .fixedSize()      // never squeeze the labels
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Capsule().fill(Theme.night.opacity(0.88)))
+        .overlay(Capsule().strokeBorder(Theme.neon, lineWidth: 1.5))
+        .shadow(color: .black.opacity(0.5), radius: 12)
+        .padding(14)      // room for the shadow inside the panel
+        .preferredColorScheme(.dark)
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
@@ -521,6 +652,7 @@ struct RootView: View {
             if !model.theater { TitleStrip() }
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
+                    if !model.theater && model.browserMode && model.screen == .play { BrowserBar() }
                     PlayerArea()
                     if !model.theater { BottomPanel() }
                 }

@@ -16,12 +16,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>local.macra.app</string>
     <key>CFBundleName</key><string>Macra</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.1</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>0.1.2</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>Macra shows the picture from your capture card.</string>
     <key>NSMicrophoneUsageDescription</key><string>Macra plays the sound from your capture card.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>Macra records the game's sound when you press Record.</string>
 </dict>
 </plist>
 PLIST

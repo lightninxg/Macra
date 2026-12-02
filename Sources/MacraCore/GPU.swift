@@ -22,7 +22,7 @@ public enum MacraError: Error, CustomStringConvertible {
     }
 }
 
-struct PresentParams { var x: Float, y: Float, w: Float, h: Float, bicubic: Int32, brightness: Float, contrast: Float, saturation: Float, sharpness: Float }
+struct PresentParams { var x: Float, y: Float, w: Float, h: Float, bicubic: Int32, brightness: Float, contrast: Float, saturation: Float, sharpness: Float, gamma: Float, vibrance: Float, temperature: Float }
 
 /// Adjustments applied when a frame is drawn to the screen. The defaults leave the picture untouched.
 public struct PictureSettings: Equatable {
@@ -30,8 +30,17 @@ public struct PictureSettings: Equatable {
     public var contrast: Float = 1      // 0.7 ... 1.3
     public var saturation: Float = 1    // 0 = grey, 1 = unchanged, 2 = vivid
     public var sharpness: Float = 0     // 0 = unchanged ... 1.5 = strong
+    public var gamma: Float = 1         // below 1 darkens mid-tones, above 1 lifts them (0.7 ... 1.4)
+    public var vibrance: Float = 0      // boosts dull colours more than vivid ones (-0.5 ... 1)
+    public var temperature: Float = 0   // -1 cool (bluer) ... 0 neutral ... +1 warm (redder)
     public init() {}
+    /// True when the settings leave the picture exactly as it is.
+    public var isNeutral: Bool {
+        brightness == 0 && contrast == 1 && saturation == 1 && sharpness == 0 && gamma == 1 && vibrance == 0 && temperature == 0
+    }
 }
+
+struct AdjustParams { var brightness: Float, contrast: Float, saturation: Float, sharpness: Float, gamma: Float, vibrance: Float, temperature: Float }
 
 /// The two planes of a 4:2:0 biplanar pixel buffer, viewed as Metal textures without copying.
 public struct Planes {
@@ -119,12 +128,20 @@ public final class GPU {
         enc.endEncoding()
     }
 
+    private var gpuMilliseconds = 0.0
+    /// Total time the graphics chip has spent executing Macra's own work, in milliseconds. The difference
+    /// between two readings is the GPU time of whatever ran in between (not the same thing as how long
+    /// the caller waited).
+    public var gpuMillisecondsTotal: Double { lock.lock(); defer { lock.unlock() }; return gpuMilliseconds }
+
     /// Commits and blocks until the GPU is done. Returns GPU execution time in milliseconds.
     @discardableResult
     func finish(_ cb: MTLCommandBuffer) -> Double {
         cb.commit()
         cb.waitUntilCompleted()
-        return (cb.gpuEndTime - cb.gpuStartTime) * 1000
+        let ms = max(0, (cb.gpuEndTime - cb.gpuStartTime) * 1000)
+        lock.lock(); gpuMilliseconds += ms; lock.unlock()
+        return ms
     }
 
     /// Draws a video frame into an RGB texture (for example a display drawable), aspect-fitted and centred.
@@ -137,8 +154,25 @@ public final class GPU {
         let exact = Int(w) == p.y.width && Int(h) == p.y.height
         try encode(cb, "present_nv12", textures: [p.y, p.uv, texture],
                    params: PresentParams(x: ((dw - w) / 2).rounded(), y: ((dh - h) / 2).rounded(), w: w, h: h, bicubic: (bicubic && !exact) ? 1 : 0,
-                                         brightness: picture.brightness, contrast: picture.contrast, saturation: picture.saturation, sharpness: picture.sharpness),
+                                         brightness: picture.brightness, contrast: picture.contrast, saturation: picture.saturation, sharpness: picture.sharpness,
+                                         gamma: picture.gamma, vibrance: picture.vibrance, temperature: picture.temperature),
                    width: texture.width, height: texture.height)
+    }
+
+    private lazy var pictureQueue: MTLCommandQueue? = device.makeCommandQueue()
+
+    /// Writes `source` with the picture settings applied into `destination` (same size, both 4:2:0).
+    /// Does not wait: `completion` is called when the result is ready, in the order the calls were made.
+    public func applyPicture(_ picture: PictureSettings, from source: CVPixelBuffer, into destination: CVPixelBuffer,
+                             completion: @escaping () -> Void) throws {
+        let src = try planes(source), dst = try planes(destination)
+        guard let cb = pictureQueue?.makeCommandBuffer() else { throw MacraError.noMetal }
+        let params = AdjustParams(brightness: picture.brightness, contrast: picture.contrast, saturation: picture.saturation, sharpness: picture.sharpness,
+                                  gamma: picture.gamma, vibrance: picture.vibrance, temperature: picture.temperature)
+        try encode(cb, "adjust_luma", textures: [src.y, dst.y], params: params, width: dst.y.width, height: dst.y.height)
+        try encode(cb, "adjust_chroma", textures: [src.uv, dst.uv], params: params, width: dst.uv.width, height: dst.uv.height)
+        cb.addCompletedHandler { _ in completion() }
+        cb.commit()
     }
 
     // MARK: Keep-awake load

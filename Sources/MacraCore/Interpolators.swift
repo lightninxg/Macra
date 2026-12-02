@@ -21,6 +21,11 @@ public final class HoldFrame: Interpolator {
     public func interpolate(prev: CVPixelBuffer, cur: CVPixelBuffer) throws -> CVPixelBuffer { cur }
 }
 
+/// A pipeline whose first step (shrinking the new frame) can be queued early, alongside other work.
+protocol Preparable: AnyObject {
+    func prepare(_ frame: CVPixelBuffer, in cb: MTLCommandBuffer) throws
+}
+
 struct RectParams { var x: Float, y: Float, w: Float, h: Float }
 struct StitchParams { var ox: Int32, oy: Int32, tw: Int32, th: Int32 }
 
@@ -64,7 +69,16 @@ public final class DirectVT: Interpolator {
 }
 
 /// Downscale -> Apple's model at a smaller size -> upscale back. Fast, handles large motion, softer picture.
-public final class ScaledVT: Interpolator {
+public final class ScaledVT: Interpolator, Preparable {
+    // Shrunk copies made ahead of time, for the last two frames seen (a frame and the cleaner copy of it
+    // that a stream sends next can both end up being used).
+    var prepared: [(CVPixelBuffer, CVPixelBuffer)] = []
+    func prepare(_ frame: CVPixelBuffer, in cb: MTLCommandBuffer) throws {
+        if lastSource === frame || prepared.contains(where: { $0.0 === frame }) { return }
+        prepared.append((frame, try downscaled(frame, cb)))
+        if prepared.count > 2 { prepared.removeFirst() }
+    }
+
     public let name: String
     let gpu: GPU
     let session: VTInterpSession
@@ -91,11 +105,19 @@ public final class ScaledVT: Interpolator {
     public func interpolate(prev: CVPixelBuffer, cur: CVPixelBuffer) throws -> CVPixelBuffer {
         let w = CVPixelBufferGetWidth(cur), h = CVPixelBufferGetHeight(cur)
         if outPool == nil { outPool = try BufferPool(width: w, height: h) }
-        let pre = gpu.queue.makeCommandBuffer()!
-        let smallPrev = (lastSource === prev && lastSmall != nil) ? lastSmall! : try downscaled(prev, pre)
-        let smallCur = try downscaled(cur, pre)
-        gpu.finish(pre)
+        // Shrunk copies are reused when they exist already (from the last call, or queued ahead by `prepare`);
+        // only if one is missing is there a separate trip to the graphics chip here.
+        var pre: MTLCommandBuffer?
+        func small(_ frame: CVPixelBuffer) throws -> CVPixelBuffer {
+            if lastSource === frame, let lastSmall { return lastSmall }
+            if let ready = prepared.first(where: { $0.0 === frame }) { return ready.1 }
+            if pre == nil { pre = gpu.queue.makeCommandBuffer() }
+            return try downscaled(frame, pre!)
+        }
+        let smallPrev = try small(prev), smallCur = try small(cur)
+        if let pre { gpu.finish(pre) }
         lastSource = cur; lastSmall = smallCur
+        prepared.removeAll { $0.0 === cur || $0.0 === prev }
 
         let mid = try session.interpolate(prev: smallPrev, cur: smallCur)[0]
 

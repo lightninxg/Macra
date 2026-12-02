@@ -47,6 +47,7 @@ Pick where to play:
 - **Xbox Cloud Gaming** – opens Microsoft's cloud gaming site inside Macra. Sign in as you would in a browser.
 - **My Xbox** – Remote Play from your own console.
 - **Capture card** – your console plugged into a capture card by HDMI. This is the lowest-delay way to play.
+- **Browser** – any website with video, such as YouTube. *Fill player* enlarges the video over the whole player.
 - **Video file** – try Macra on any video without a console.
 
 Start your game. Macra notices the game picture by itself and starts adding frames. The strip along the bottom shows what is happening:
@@ -64,10 +65,15 @@ If Macra does not notice the game, the strip says "Waiting for the game to start
 |---|---|
 | **Extra frames** | The main switch. Off shows the original picture untouched. |
 | **Low lag / Smoothest** | *Low lag* shows each real frame straight away and guesses the next half-step. *Smoothest* waits for the next real frame and builds the one in between: cleaner, but your controls respond later. |
-| **Game is 30 fps** | Tells Macra the game runs at 30 (GTA 6 does). Leave it on for 30 fps games; turn it off for games that already run at 60. |
+| **Game speed** | *Auto* works out whether the game runs at 30 or 60. Set *30* or *60* yourself if it gets it wrong. Remembered per source. |
+| **AutoPilot** | Watches how long extra frames take and how hot the Mac is. Lowers their quality a step when the Mac can't keep up, and raises it again after a calm spell. |
 | **Performance boost** | Keeps the Mac's chips at full speed so extra frames are ready in time. Uses more battery. Leave it on. |
+| **Performance overlay** | Shows frame rates, time per frame (and how much of it is graphics-chip work), delay, late and dropped frames, processor, graphics, memory and heat on the picture, with a graph of the last 60 seconds. |
 | **Controller** | See below. |
-| **Picture** | Sharpness, brightness, contrast and colour. Applies while extra frames are on, or with a capture card. |
+| **Picture** | Sharpness, brightness, contrast, colour, vibrance, gamma and colour temperature. Applies while extra frames are on, or with a capture card, and is included in recordings. |
+| **HUD protection** | Keeps still things such as the minimap, health bar and text exactly as the game drew them. |
+| **Higher stream quality** | Experimental. Asks Xbox to send more data per second, which is what most reduces blockiness. Takes effect when the page reloads; needs a fast, steady connection. |
+| **Use the cleaner copy** | A stream sends each game frame twice and the second copy is the cleaner one. Macra uses it as the basis for the next extra frame and, in *Smoothest*, shows it in place of the first. |
 
 ### Controller
 
@@ -79,7 +85,7 @@ Cloud Gaming always goes through Macra. With a capture card the controller is al
 ### Full screen and recording
 
 - **Full screen** fills the screen with the player. Press **Escape** to get the panels back.
-- **Record** saves the game with its sound as a 1080p MP4 in **Movies › Macra**. The file can be uploaded to YouTube as it is. Recording takes the frames Macra is already showing, so it does not slow the game down. The Picture sliders are not applied to the recording.
+- **Record** saves the game with its sound as a 1080p MP4 in **Movies › Macra**. The file can be uploaded to YouTube as it is. Recording takes the frames Macra is already showing, so it does not slow the game down, and the Picture settings are included. In full screen, move the mouse and a small bar with the Record button appears for a few seconds.
 
 ### Shortcuts
 
@@ -89,6 +95,7 @@ Cloud Gaming always goes through Macra. With a capture card the controller is al
 | Escape | Leave full screen |
 | Command-G | Extra frames on or off |
 | Shift-Command-R | Start or stop recording |
+| Shift-Command-P | Performance overlay on or off |
 | Command-R | Reload the page |
 
 ## What to expect
@@ -100,10 +107,14 @@ Cloud Gaming always goes through Macra. With a capture card the controller is al
 | | Added delay |
 |---|---|
 | Extra frames off | none (you see the stream directly) |
-| Low lag | roughly 30–60 ms |
-| Smoothest | roughly 60–90 ms |
+| Low lag | about 27 ms |
+| Smoothest | about 60 ms |
+
+(Measured with a 30 fps video in the built-in browser. Both styles held 59–60 fps on screen in that test; a live stream will vary more.)
 
 **The extra frames are guesses.** In *Low lag*, thin or very fast objects can look less smooth than the rest of the picture, and things rushing past the edge of the screen can smear. *Smoothest* is cleaner but can still blur very fast motion.
+
+**Picture quality is set mostly by the stream.** In tests, doubling a stream's bitrate improved the picture about eight times more than anything done to it afterwards. Deblocking and denoising filters did not bring it closer to the original, and strong sharpening made compression marks worse, so Macra's sharpening is deliberately gentle.
 
 **The output is 60 fps.** 120 fps is not supported.
 
@@ -119,14 +130,15 @@ Cloud Gaming always goes through Macra. With a capture card the controller is al
 | Controller through Macra and through console | Recording a live Xbox stream (recording was tested with a video file) |
 | Windowed and full-screen play with a video file | |
 
-On the M1 MacBook Air, GTA 6 over Remote Play with *Game is 30 fps* on read 30 fps in and 56–60 fps on screen, at about 10 ms per extra frame.
+On the M1 MacBook Air, GTA 6 over Remote Play with *Game speed* set to 30 read 30 fps in and 56–60 fps on screen, at about 10 ms per extra frame. The steadier frame timing added in 0.1.2 has so far only been measured with video, not on a live Xbox stream.
 
 ### Known issues
 
-- In *Smoothest*, about one in six extra frames is skipped, so it shows around 55 fps rather than a steady 60.
-- The added delay varies from one session to the next.
+- With AutoPilot off, *Smoothest* at full quality adds about 90 ms of delay on an M1; AutoPilot's lighter setting keeps it near 60 ms.
+- The first minute after installing a new build can be slow while macOS checks the app.
 - Over a long session on a fanless Mac the time per extra frame creeps up (heat), and the on-screen rate drops a little.
 - With Extra frames off on an Xbox page, recording falls back to capturing the screen, which is heavier.
+- 120 fps output and HDR are not supported.
 - Voice chat does not work: the Xbox page is not given the microphone.
 - Capturing another app's window is only available from the command line (see below).
 
@@ -138,7 +150,7 @@ On the M1 MacBook Air, GTA 6 over Remote Play with *Game is 30 fps* on read 30 f
 - Check the Controller setting. On *Through console*, Macra deliberately ignores controllers connected to the Mac. Switch to *Through Macra* and click *Reload page to apply*.
 - The controller must be in a mode the Mac understands. Third-party pads often have several modes; pick the one for iOS/Mac. A GuliKit Zen Pro, for example, needs its Android/iOS mode and then appears as "Xbox Wireless Controller".
 
-**"Game" reads 60 on a 30 fps game.** Turn on *Game is 30 fps*.
+**"Game" reads 60 on a 30 fps game.** Set *Game speed* to *30*.
 
 **It says "Waiting for the game to start" while the game is running.** Click *Start anyway*.
 
@@ -160,7 +172,7 @@ Everything runs on your Mac. Macra does not send your picture, sound or account 
 | | Veyra (Windows) | Macra (Mac) |
 |---|---|---|
 | Extra frames | Yes, up to 120 fps and beyond | Yes, 30 → 60 fps |
-| Sharpening / upscaling / denoise | AI super resolution and denoise | Simple sharpness, brightness, contrast, colour |
+| Sharpening / upscaling / denoise | AI super resolution and denoise | Sharpness, brightness, contrast, colour, vibrance, gamma, temperature |
 | HDR | Yes | No |
 | Xbox streaming | Yes | Yes (Cloud Gaming and Remote Play) |
 | PlayStation and PC streaming | Yes | No |

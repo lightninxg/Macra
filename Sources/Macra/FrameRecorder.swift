@@ -7,6 +7,7 @@
 import Foundation
 import AVFoundation
 import CoreVideo
+import MacraCore
 
 final class FrameRecorder {
     private let queue = DispatchQueue(label: "macra.framerecorder", qos: .userInitiated)
@@ -22,6 +23,14 @@ final class FrameRecorder {
     private(set) var startedAt: Date?
     /// Called on the main thread when a recording has been saved (file, nil) or has failed (nil, reason).
     var onFinish: ((URL?, String?) -> Void)?
+    /// When the page itself supplies the sound (see `append(pagePCM:)`), sound from the screen capture is ignored.
+    var usePageAudio = false
+    /// Seconds by which page sound is shifted so it lines up with the (slightly delayed) picture.
+    var pageAudioDelay = 0.0
+    private var nextPageAudioTime = CMTime.invalid
+    /// How much sound has been written, for diagnostics: seconds and the loudest sample seen (0-1).
+    private(set) var audioSeconds = 0.0
+    private(set) var audioPeak: Float = 0
 
     var isRecording: Bool { lock.lock(); defer { lock.unlock() }; return active }
 
@@ -71,6 +80,7 @@ final class FrameRecorder {
         queue.sync {
             writer = w; videoInput = video; audioInput = audio; adaptor = a
             sessionStart = .invalid; lastVideoTime = .invalid
+            nextPageAudioTime = .invalid; audioSeconds = 0; audioPeak = 0
         }
         url = file
         startedAt = Date()
@@ -90,9 +100,53 @@ final class FrameRecorder {
         }
     }
 
+    /// Game sound taken from the web page itself: 16-bit stereo samples, interleaved, with the time they arrived.
+    /// Needed for live streams (Xbox), whose sound the screen capture delivers as silence.
+    func append(pagePCM data: Data, frames: Int, rate: Double, arrivedAt: Double) {
+        guard isRecording, usePageAudio, frames > 0, rate > 1000, data.count >= frames * 4 else { return }
+        queue.async { [self] in
+            guard let writer, writer.status == .writing, let audioInput, sessionStart.isValid else { return }
+            let duration = CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(rate))
+            // Chunks follow each other without gaps; only re-anchor to the clock if they have drifted apart.
+            let byClock = CMTime(seconds: arrivedAt + pageAudioDelay, preferredTimescale: 90_000) - duration
+            var time = nextPageAudioTime.isValid ? nextPageAudioTime : byClock
+            if abs((time - byClock).seconds) > 0.15 { time = byClock }
+            nextPageAudioTime = time + duration
+            guard time >= sessionStart, audioInput.isReadyForMoreMediaData else { return }
+
+            var format = AudioStreamBasicDescription(mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+                                                     mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                                                     mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
+                                                     mChannelsPerFrame: 2, mBitsPerChannel: 16, mReserved: 0)
+            var description: CMAudioFormatDescription?
+            CMAudioFormatDescriptionCreate(allocator: nil, asbd: &format, layoutSize: 0, layout: nil, magicCookieSize: 0,
+                                           magicCookie: nil, extensions: nil, formatDescriptionOut: &description)
+            var block: CMBlockBuffer?
+            let length = frames * 4
+            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: length, blockAllocator: nil,
+                                               customBlockSource: nil, offsetToData: 0, dataLength: length, flags: 0, blockBufferOut: &block)
+            guard let description, let block else { return }
+            var peak: Int16 = 0
+            data.withUnsafeBytes { raw in
+                _ = CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: length)
+                let samples = raw.bindMemory(to: Int16.self)
+                var i = 0
+                while i < frames * 2 { let v = samples[i] == Int16.min ? Int16.max : abs(samples[i]); if v > peak { peak = v }; i += 16 }
+            }
+            var sample: CMSampleBuffer?
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: description,
+                                                                 sampleCount: frames, presentationTimeStamp: time,
+                                                                 packetDescriptions: nil, sampleBufferOut: &sample)
+            if let sample, audioInput.append(sample) {
+                audioSeconds += duration.seconds
+                audioPeak = max(audioPeak, Float(peak) / 32767)
+            }
+        }
+    }
+
     /// Game sound, as delivered by the capture (same clock as the frames).
     func append(audio sample: CMSampleBuffer) {
-        guard isRecording else { return }
+        guard isRecording, !usePageAudio else { return }
         queue.async { [self] in
             guard let writer, writer.status == .writing, let audioInput, sessionStart.isValid,
                   CMSampleBufferGetPresentationTimeStamp(sample) >= sessionStart, audioInput.isReadyForMoreMediaData else { return }
@@ -126,3 +180,32 @@ final class FrameRecorder {
         }
     }
 }
+
+/// Hands each frame Macra shows to the recorder, with the picture settings (sharpness, brightness, contrast,
+/// colour) applied when any are set, so the recording looks like what was on screen.
+final class RecordingFeed {
+    private let gpu: GPU
+    private let presenter: Presenter
+    private let recorder: FrameRecorder
+    private var pool: BufferPool?
+
+    init(gpu: GPU, presenter: Presenter, recorder: FrameRecorder) {
+        self.gpu = gpu; self.presenter = presenter; self.recorder = recorder
+    }
+
+    /// Called on the engine thread for every frame handed to the display.
+    func frame(_ frame: CVPixelBuffer, at time: Double) {
+        guard recorder.isRecording else { return }
+        let picture = presenter.picture
+        guard !picture.isNeutral else { recorder.append(frame: frame, at: time); return }
+        do {
+            let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame)
+            if pool == nil || pool!.width != w || pool!.height != h { pool = try BufferPool(width: w, height: h) }
+            let adjusted = try pool!.make()
+            try gpu.applyPicture(picture, from: frame, into: adjusted) { [recorder] in recorder.append(frame: adjusted, at: time) }
+        } catch {
+            recorder.append(frame: frame, at: time)
+        }
+    }
+}
+

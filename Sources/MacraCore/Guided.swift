@@ -27,7 +27,16 @@ struct BFlowParams { var bias: Float }
 /// as a guide: a GPU motion search finds where each part of that guide sits in the two real full-resolution
 /// frames, and the output is assembled from those real pixels, so it keeps full sharpness and leaves still
 /// areas pixel-exact. Wherever the rebuilt pixels disagree with the guide, the (softer) guide is used instead.
-public final class GuidedVT: Interpolator {
+public final class GuidedVT: Interpolator, Preparable {
+    // Shrunk copies made ahead of time, for the last two frames seen (a frame and the cleaner copy of it
+    // that a stream sends next can both end up being used).
+    var prepared: [(CVPixelBuffer, CVPixelBuffer)] = []
+    func prepare(_ frame: CVPixelBuffer, in cb: MTLCommandBuffer) throws {
+        if lastSource === frame || prepared.contains(where: { $0.0 === frame }) { return }
+        prepared.append((frame, try downscaled(frame, cb)))
+        if prepared.count > 2 { prepared.removeFirst() }
+    }
+
     public let name: String
     /// Display name used by the evaluation tool when comparing tuning variants.
     public var label: String?
@@ -112,11 +121,19 @@ public final class GuidedVT: Interpolator {
         if outPool == nil { outPool = try BufferPool(width: w, height: h) }
 
         // 1. Downscale the new frame (the previous one was downscaled last time).
-        let pre = gpu.queue.makeCommandBuffer()!
-        let smallPrev = (lastSource === prev && lastSmall != nil) ? lastSmall! : try downscaled(prev, pre)
-        let smallCur = try downscaled(cur, pre)
-        gpu.finish(pre)
+        // Shrunk copies are reused when they exist already (from the last call, or queued ahead by `prepare`);
+        // only if one is missing is there a separate trip to the graphics chip here.
+        var pre: MTLCommandBuffer?
+        func small(_ frame: CVPixelBuffer) throws -> CVPixelBuffer {
+            if lastSource === frame, let lastSmall { return lastSmall }
+            if let ready = prepared.first(where: { $0.0 === frame }) { return ready.1 }
+            if pre == nil { pre = gpu.queue.makeCommandBuffer() }
+            return try downscaled(frame, pre!)
+        }
+        let smallPrev = try small(prev), smallCur = try small(cur)
+        if let pre { gpu.finish(pre) }
         lastSource = cur; lastSmall = smallCur
+        prepared.removeAll { $0.0 === cur || $0.0 === prev }
         let t1 = DispatchTime.now().uptimeNanoseconds
 
         // 2. Low-resolution guess of the in-between frame.

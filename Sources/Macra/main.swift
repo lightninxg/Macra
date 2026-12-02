@@ -20,7 +20,7 @@ import MacraCore
 var options: [String: String] = [:]
 var flags: Set<String> = []
 do {
-    let valueOptions: Set<String> = ["--window", "--file", "--mode", "--seconds", "--file-repeat", "--boost-load", "--window-size", "--open", "--shot", "--controller", "--log", "--control"]
+    let valueOptions: Set<String> = ["--window", "--file", "--mode", "--seconds", "--file-repeat", "--boost-load", "--window-size", "--open", "--shot", "--controller", "--log", "--control", "--browse"]
     var it = CommandLine.arguments.dropFirst().makeIterator()
     while let a = it.next() {
         if valueOptions.contains(a) { options[a] = it.next() ?? "" } else { flags.insert(a) }

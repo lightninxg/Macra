@@ -6,6 +6,20 @@ using namespace metal;
 
 constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
 
+// ---------------------------------------------------------------- sharpening
+
+// Contrast-adaptive sharpening. Plain sharpening boosts every difference between neighbouring pixels,
+// which on a compressed stream means boosting the block edges and ringing left by the encoder. This
+// version sharpens gently where the picture is flat or soft and backs off where contrast is already
+// high (real edges and compression damage alike), so it cannot overshoot.
+static float adaptiveSharpen(float centre, float a, float b, float c, float d, float amount) {
+    float lowest = min(centre, min(min(a, b), min(c, d)));
+    float highest = max(centre, max(max(a, b), max(c, d)));
+    float room = sqrt(saturate(min(lowest, 1.0 - highest) / max(highest, 1e-4)));
+    float w = -room * 0.2 * saturate(amount / 1.5);
+    return saturate((centre + (a + b + c + d) * w) / (1.0 + 4.0 * w));
+}
+
 // ---------------------------------------------------------------- resampling
 
 struct Rect { float x, y, w, h; };   // source rectangle in source texels
@@ -537,7 +551,7 @@ kernel void diff_stats(texture2d<float, access::sample> texA,
 
 // Draws a 4:2:0 video frame (BT.709, video range) into an RGB drawable, scaled into a destination
 // rectangle; everything outside the rectangle is black.
-struct Present { float x, y, w, h; int bicubic; float brightness, contrast, saturation, sharpness; };
+struct Present { float x, y, w, h; int bicubic; float brightness, contrast, saturation, sharpness, gamma, vibrance, temperature; };
 
 kernel void present_nv12(texture2d<float, access::sample> texY,
                          texture2d<float, access::sample> texUV,
@@ -550,9 +564,9 @@ kernel void present_nv12(texture2d<float, access::sample> texY,
     float y = p.bicubic != 0 ? catmullRom(texY, n * ys, ys).r : texY.sample(lin, n).r;
     if (p.sharpness > 0.0) {
         float2 t = 1.0 / ys;
-        float around = (texY.sample(lin, n + float2(t.x, 0)).r + texY.sample(lin, n - float2(t.x, 0)).r
-                      + texY.sample(lin, n + float2(0, t.y)).r + texY.sample(lin, n - float2(0, t.y)).r) * 0.25;
-        y += p.sharpness * (y - around);
+        float a = texY.sample(lin, n + float2(t.x, 0)).r, b = texY.sample(lin, n - float2(t.x, 0)).r;
+        float c = texY.sample(lin, n + float2(0, t.y)).r, d = texY.sample(lin, n - float2(0, t.y)).r;
+        y = adaptiveSharpen(y, a, b, c, d, p.sharpness);
     }
     float2 c = texUV.sample(lin, n).rg;
     y = (y * 255.0 - 16.0) / 219.0;
@@ -560,7 +574,52 @@ kernel void present_nv12(texture2d<float, access::sample> texY,
     float3 rgb = float3(y + 1.5748 * cr, y - 0.1873 * cb - 0.4681 * cr, y + 1.8556 * cb);
     rgb = (rgb - 0.5) * p.contrast + 0.5 + p.brightness;
     rgb = mix(float3(dot(rgb, float3(0.2126, 0.7152, 0.0722))), rgb, p.saturation);
-    dst.write(float4(saturate(rgb), 1), gid);
+    if (p.vibrance != 0.0) {
+        // Vibrance: strengthen colour where there is little of it, leave already vivid colour alone.
+        float spread = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
+        rgb = mix(float3(dot(rgb, float3(0.2126, 0.7152, 0.0722))), rgb, 1.0 + p.vibrance * (1.0 - saturate(spread)));
+    }
+    rgb *= float3(1.0 + 0.10 * p.temperature, 1.0, 1.0 - 0.10 * p.temperature);
+    rgb = saturate(rgb);
+    if (p.gamma != 1.0) rgb = pow(rgb, float3(1.0 / p.gamma));
+    dst.write(float4(rgb, 1), gid);
+}
+
+// ---------------------------------------------------------------- picture settings baked into a frame
+//
+// The same adjustments the presentation kernel makes on the way to the screen, applied to the 4:2:0 frame
+// itself so that a recording looks like what was shown. Brightness and contrast act on luma; contrast and
+// colour scale chroma about its neutral point (which is what the RGB version works out to).
+
+struct Adjust { float brightness, contrast, saturation, sharpness, gamma, vibrance, temperature; };
+
+kernel void adjust_luma(texture2d<float, access::read> src,
+                        texture2d<float, access::write> dst,
+                        constant Adjust &p [[buffer(0)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    int2 lim = int2(src.get_width() - 1, src.get_height() - 1);
+    int2 q = int2(gid);
+    float y = src.read(gid).r;
+    if (p.sharpness > 0.0) {
+        float a = src.read(uint2(clamp(q + int2(1, 0), int2(0), lim))).r, b = src.read(uint2(clamp(q - int2(1, 0), int2(0), lim))).r;
+        float c = src.read(uint2(clamp(q + int2(0, 1), int2(0), lim))).r, d = src.read(uint2(clamp(q - int2(0, 1), int2(0), lim))).r;
+        y = adaptiveSharpen(y, a, b, c, d, p.sharpness);
+    }
+    float n = (y * 255.0 - 16.0) / 219.0;
+    n = saturate((n - 0.5) * p.contrast + 0.5 + p.brightness);
+    if (p.gamma != 1.0) n = pow(n, 1.0 / p.gamma);
+    dst.write(float4((n * 219.0 + 16.0) / 255.0), gid);
+}
+
+kernel void adjust_chroma(texture2d<float, access::read> src,
+                          texture2d<float, access::write> dst,
+                          constant Adjust &p [[buffer(0)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    float2 c = (src.read(gid).rg - 128.0 / 255.0) * p.contrast * p.saturation;
+    // Close equivalents of the on-screen vibrance and temperature, worked directly on the colour planes.
+    if (p.vibrance != 0.0) c *= 1.0 + p.vibrance * (1.0 - saturate(length(c) * 3.0));
+    c += float2(-0.045, 0.040) * p.temperature;     // towards blue (Cb) or red (Cr)
+    dst.write(float4(saturate(c + 128.0 / 255.0), 0, 1), gid);
 }
 
 // ---------------------------------------------------------------- throughput calibration
