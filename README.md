@@ -1,6 +1,8 @@
 # Macra
 
-**Smoother Xbox streaming on a Mac.** Macra adds an extra frame between the real ones, so a game that runs at 30 frames per second is shown at 60. It is a Mac alternative to [Veyra](https://github.com/Likely7/Veyra-NRVideo), which does this on Windows.
+## Play GTA VI in 60fps on Mac
+
+Macra streams the game from your Xbox and adds an extra frame between the real ones, so a game that runs at 30 frames per second is shown at 60. It is a Mac alternative to [Veyra](https://github.com/Likely7/Veyra-NRVideo), which does this on Windows.
 
 It has Xbox Cloud Gaming and Xbox Remote Play built in, works with a capture card, and can record your gameplay to a video file.
 
