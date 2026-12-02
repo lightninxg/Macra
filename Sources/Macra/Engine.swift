@@ -128,6 +128,8 @@ final class Presenter {
     private var expected = 0.0               // when the newest handed-over frame should reach the screen
     private var sequence = 0
     var onShown: ((_ generated: Bool, _ at: Double, _ sourceShownAt: Double) -> Void)?
+    /// Called for every frame handed to the display, with the time it should reach the screen (used for recording).
+    var onPresent: ((_ frame: CVPixelBuffer, _ at: Double) -> Void)?
     private var pictureSettings = PictureSettings()
     /// Sharpness, brightness, contrast and colour applied to every frame shown.
     var picture: PictureSettings {
@@ -196,6 +198,7 @@ final class Presenter {
         }
         cb.present(drawable)
         cb.commit()
+        onPresent?(frame, slot)
         return slot
     }
 }

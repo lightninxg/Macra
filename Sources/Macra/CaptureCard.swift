@@ -5,7 +5,10 @@ import AVFoundation
 import CoreVideo
 import QuartzCore
 
-final class CaptureCardSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleBufferDelegate {
+final class CaptureCardSource: NSObject, FrameSource, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    /// The card's sound, for recording.
+    var onAudio: ((CMSampleBuffer) -> Void)?
+    private let audioQueue = DispatchQueue(label: "macra.capturecard.audio", qos: .userInitiated)
     let device: AVCaptureDevice
     var title: String { device.localizedName }
     /// What the card was set to, for display ("1920×1080 at 60 fps"), and whether its sound is being played.
@@ -87,6 +90,9 @@ final class CaptureCardSource: NSObject, FrameSource, AVCaptureVideoDataOutputSa
             let preview = AVCaptureAudioPreviewOutput()
             preview.volume = 1
             if session.canAddOutput(preview) { session.addOutput(preview); hasSound = true }
+            let tap = AVCaptureAudioDataOutput()
+            tap.setSampleBufferDelegate(self, queue: audioQueue)
+            if session.canAddOutput(tap) { session.addOutput(tap) }
         }
         session.commitConfiguration()
 
@@ -114,6 +120,7 @@ final class CaptureCardSource: NSObject, FrameSource, AVCaptureVideoDataOutputSa
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output is AVCaptureAudioDataOutput { onAudio?(sampleBuffer); return }
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let now = CACurrentMediaTime()
         // The frame's own timestamp says when the card took it (same clock as `now`).

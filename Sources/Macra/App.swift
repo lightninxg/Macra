@@ -85,7 +85,8 @@ final class AppModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
     /// Shown in the bottom strip after a recording ends: where it was saved, or what went wrong.
     @Published var recordingNote = ""
     @Published var lastRecording: URL?
-    let recorder = Recorder()
+    let recorder = Recorder()             // records the screen: used when Macra is not drawing the picture
+    let frameRecorder = FrameRecorder()   // records Macra's own frames: used whenever it is (much lighter)
 
     let gpu: GPU
     let stats = Stats()
@@ -130,6 +131,7 @@ final class AppModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
         webView.navigationDelegate = self
         webView.uiDelegate = self
         presenter.onShown = { [stats] generated, at, sourceShownAt in stats.shown(generated: generated, at: at, sourceShownAt: sourceShownAt) }
+        presenter.onPresent = { [frameRecorder] frame, at in frameRecorder.append(frame: frame, at: at) }
         engine.onStatus = { text in if !text.isEmpty { print(text) } }
         engine.refreshInterval = 1.0 / Double(max(NSScreen.main?.maximumFramesPerSecond ?? 60, 30))
         buildOverlay()
@@ -273,6 +275,7 @@ final class AppModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
     private func startCard(_ device: AVCaptureDevice) {
         stopGeneration()
         let c = CaptureCardSource(device: device)
+        c.onAudio = { [frameRecorder] sample in frameRecorder.append(audio: sample) }
         do {
             try c.start { [engine] frame, receivedAt, shownAt in engine.submit(frame, receivedAt: receivedAt, shownAt: shownAt) }
         } catch {
@@ -305,7 +308,7 @@ final class AppModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
     }
 
     func goHome() {
-        if recording { recorder.stop() }
+        if recording { frameRecorder.stop(); recorder.stop() }
         if cardMode { stopCard() }
         stopGeneration()
         if theater { toggleTheater() }
@@ -362,8 +365,8 @@ final class AppModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
         let figures = stats.snapshot()
         fpsIn = figures.fpsIn; fpsOut = figures.fpsOut; delay = figures.delay; frameTime = figures.generate
         if recording {
-            recordingSeconds = Int(Date().timeIntervalSince(recorder.startedAt ?? Date()))
-            if let rect = pictureRectInWindow() { recorder.setCrop(rect) }
+            recordingSeconds = Int(Date().timeIntervalSince(frameRecorder.startedAt ?? recorder.startedAt ?? Date()))
+            if recorder.isRecording, let rect = pictureRectInWindow() { recorder.setCrop(rect) }
         }
         if cardMode { evaluate(); return }
         // Xbox moves between Cloud Gaming and Remote Play without loading a new page; keep up with it.
@@ -402,21 +405,37 @@ final class AppModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
     }
 
     func toggleRecording() {
-        if recording { recorder.stop(); return }
-        guard screen == .play, let window, let rect = pictureRectInWindow() else { return }
+        if recording {
+            if frameRecorder.isRecording { frameRecorder.stop() } else { recorder.stop() }
+            return
+        }
+        guard screen == .play else { return }
         recordingNote = ""
+        let finished: (URL?, String?) -> Void = { [weak self] file, problem in
+            guard let self else { return }
+            self.recording = false
+            self.lastRecording = file
+            self.recordingNote = problem ?? "Saved to Movies › Macra"
+        }
+        if running {
+            // Macra is drawing the picture: record its own frames (no second screen capture, so no slowdown).
+            do {
+                frameRecorder.onFinish = finished
+                try frameRecorder.start()
+                recording = true
+                recordingSeconds = 0
+            } catch { recordingNote = "Could not start recording: \(error.localizedDescription)" }
+            return
+        }
+        // Extra frames are off: record the page as it appears on screen.
+        guard let window, let rect = pictureRectInWindow() else { return }
         do {
             let content = try ScreenSource.shareableContent()
             guard let me = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
                 recordingNote = "Could not find Macra's window to record"
                 return
             }
-            recorder.onFinish = { [weak self] file, problem in
-                guard let self else { return }
-                self.recording = false
-                self.lastRecording = file
-                self.recordingNote = problem ?? "Saved to Movies › Macra"
-            }
+            recorder.onFinish = finished
             try recorder.start(window: me, crop: rect)
             recording = true
             recordingSeconds = 0
@@ -472,6 +491,7 @@ final class AppModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
             }
             let s = ScreenSource(window: me, crop: newCrop)
             s.onError = { [weak self] text in DispatchQueue.main.async { print(text); self?.stopGeneration(); self?.status = "Capture stopped" } }
+            s.onAudio = { [frameRecorder] sample in frameRecorder.append(audio: sample) }
             try s.start { [engine] frame, receivedAt, shownAt in engine.submit(frame, receivedAt: receivedAt, shownAt: shownAt) }
             source = s
             crop = newCrop
@@ -670,6 +690,7 @@ final class MacraApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Give a recording in progress a moment to be saved properly before quitting.
         guard model.recording else { return .terminateNow }
+        model.frameRecorder.stop()
         model.recorder.stop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { NSApp.reply(toApplicationShouldTerminate: true) }
         return .terminateLater

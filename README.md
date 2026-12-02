@@ -77,7 +77,7 @@ Cloud Gaming always goes through Macra. With a capture card the controller is al
 ### Full screen and recording
 
 - **Full screen** fills the screen with the player. Press **Escape** to get the panels back.
-- **Record** saves what the player shows, with sound, as a 1080p MP4 in **Movies › Macra**. The file can be uploaded to YouTube as it is.
+- **Record** saves the game with its sound as a 1080p MP4 in **Movies › Macra**. The file can be uploaded to YouTube as it is. Recording takes the frames Macra is already showing, so it does not slow the game down. The Picture sliders are not applied to the recording.
 
 ### Shortcuts
 
@@ -117,10 +117,14 @@ Cloud Gaming always goes through Macra. With a capture card the controller is al
 | Controller through Macra and through console | Recording a live Xbox stream (recording was tested with a video file) |
 | Windowed and full-screen play with a video file | |
 
+On the M1 MacBook Air, GTA 6 over Remote Play with *Game is 30 fps* on read 30 fps in and 56–60 fps on screen, at about 10 ms per extra frame.
+
 ### Known issues
 
 - In *Smoothest*, about one in six extra frames is skipped, so it shows around 55 fps rather than a steady 60.
 - The added delay varies from one session to the next.
+- Over a long session on a fanless Mac the time per extra frame creeps up (heat), and the on-screen rate drops a little.
+- With Extra frames off on an Xbox page, recording falls back to capturing the screen, which is heavier.
 - Voice chat does not work: the Xbox page is not given the microphone.
 - Capturing another app's window is only available from the command line (see below).
 

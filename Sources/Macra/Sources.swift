@@ -90,6 +90,10 @@ final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStreamDelegat
     private var handler: FrameHandler?
     private let queue = DispatchQueue(label: "macra.capture", qos: .userInteractive)
     var onError: ((String) -> Void)?
+    /// The app's own sound (the game's audio), delivered while capturing Macra's own window. Used for recording.
+    var onAudio: ((CMSampleBuffer) -> Void)?
+    private let audioQueue = DispatchQueue(label: "macra.capture.audio", qos: .userInitiated)
+    private var wantsAudio = false
 
     /// Everything on screen that can be captured. Blocks briefly; fails if Screen Recording is not allowed.
     static func shareableContent() throws -> SCShareableContent {
@@ -160,6 +164,10 @@ final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStreamDelegat
         // Macra's own picture layer is a child of the captured window; leave it out, or the capture would
         // see Macra's output instead of the game underneath.
         config.includeChildWindows = false
+        config.capturesAudio = true
+        config.sampleRate = 48_000
+        config.channelCount = 2
+        wantsAudio = true
     }
 
     /// Moves the captured area while capture is running.
@@ -181,6 +189,7 @@ final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStreamDelegat
         self.handler = handler
         let s = SCStream(filter: filter, configuration: config, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if wantsAudio { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
         stream = s
         s.startCapture { [weak self] error in
             if let error { self?.onError?("capture failed to start: \(error.localizedDescription)") }
@@ -193,6 +202,7 @@ final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStreamDelegat
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio { if sb.isValid { onAudio?(sb) }; return }
         guard type == .screen, sb.isValid,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
